@@ -51,6 +51,11 @@ jobs:
         run: npm test
 
       - run: npm run setup:electron
+      - name: Configure Electron sandbox on the Ubuntu runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: npm run test:desktop
         if: runner.os == 'Windows'
       - run: xvfb-run -a npm run test:desktop
