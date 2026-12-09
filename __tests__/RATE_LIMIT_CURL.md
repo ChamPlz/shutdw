@@ -5,7 +5,7 @@ Validar que os rate limits estão funcionando corretamente, especialmente o dife
 
 ## Pré-requisitos
 1. O app deve estar rodando em `localhost:3333`
-2. Se não houver PIN configurado,上皮
+2. O cadastro do PIN é feito no desktop. Os pedidos sem credencial abaixo contam para o limite mesmo quando são recusados.
 
 ## Cenário 1 — Rate Limit de Autenticação (/config/pin)
 Mais crítico: apenas 5 requisições por minuto.
@@ -27,7 +27,7 @@ done
 ```
 
 ### Resultado Esperado:
-- Requisições 1–5: `HTTP Code: 200`
+- Requisições 1–5: `HTTP Code: 401`
 - Requisição 6: `HTTP Code: 429` + mensagem de erro
 - Após 60 segundos, deve-se poder tentar novamente
 

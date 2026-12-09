@@ -1,4 +1,4 @@
-const { BrowserWindow, ipcMain, app } = require("electron");
+const { BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 
 /**
@@ -33,16 +33,6 @@ function createOverlay() {
 
   overlayWindow.loadFile(path.join(__dirname, "overlay.html"));
 
-  overlayWindow.webContents.on("did-finish-load", () => {
-    overlayWindow.webContents.executeJavaScript(`
-      (function() {
-        var btnClose = document.getElementById('btnClose');
-        var btnCancel = document.getElementById('btnCancel');
-        if (btnClose) btnClose.addEventListener('click', function(){ window.close(); });
-        if (btnCancel) btnCancel.addEventListener('click', function(){ overlay.cancel(); });
-      })();
-    `).catch(() => {});
-  });
 
   const win = overlayWindow;
   win.on("closed", () => {
@@ -59,13 +49,6 @@ function createOverlay() {
  */
 function closeOverlay() {
   if (overlayWindow) {
-    // Cancela timer se ativo
-    if (overlayWindow._overlayTimer) {
-      clearInterval(overlayWindow._overlayTimer);
-      overlayWindow._overlayTimer = null;
-    }
-    // Remove listeners IPC para evitar memory leak
-    overlayWindow.webContents.removeAllListeners("overlay:update");
     overlayWindow.close();
     overlayWindow = null;
   }
@@ -85,32 +68,13 @@ function sendRemaining(seconds) {
 // IPC HANDLERS
 // ============================================================================
 
-// Cleanup listeners when overlay is destroyed
-function cleanupIpcListeners() {
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.webContents.removeAllListeners("overlay:update");
-  }
+function bindCancel(cancel) {
+  ipcMain.on("overlay:cancel", event => {
+    if (event.sender === overlayWindow?.webContents) cancel();
+  });
+  ipcMain.on("overlay:close", event => {
+    if (event.sender === overlayWindow?.webContents) closeOverlay();
+  });
 }
 
-ipcMain.on("overlay:cancel", () => {
-  process.emit("cancel-shutdown");
-});
-
-ipcMain.on("overlay:close", () => {
-  closeOverlay();
-});
-
-// Ensure cleanup on app exit
-app.on("before-quit", () => {
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.close();
-    cleanupIpcListeners();
-  }
-});
-
-module.exports = {
-  createOverlay,
-  closeOverlay,
-  sendRemaining,
-  cleanupIpcListeners,
-};
+module.exports = { createOverlay, closeOverlay, sendRemaining, bindCancel };

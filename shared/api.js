@@ -3,90 +3,6 @@
  * Contém funções reutilizadas por ambas as interfaces
  */
 
-const QR_CACHE_TTL = 5 * 60 * 1000;
-const QR_CACHE_KEY = "shutdw_qr_cache";
-
-/**
- * Retorna cachedata de IP da localStorage se ainda válida
- * @param {string} key - "ipv4" ou "ipv6"
- * @returns {object|null}
- */
-function getLocalIPCache(key) {
-  try {
-    const raw = localStorage.getItem(QR_CACHE_KEY);
-    if (!raw) return null;
-    const cache = JSON.parse(raw);
-    if (!cache[key]) return null;
-
-    const entry = cache[key];
-    if (Date.now() - entry.timestamp > QR_CACHE_TTL) {
-      // Expirado — limpa
-      delete cache[key];
-      localStorage.setItem(QR_CACHE_KEY, JSON.stringify(cache));
-      return null;
-    }
-    return entry.data;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Limpa um entry específico do cache de IP local
- * @param {string} key - "ipv4" ou "ipv6"
- */
-function clearLocalIPCache(key) {
-  try {
-    const raw = localStorage.getItem(QR_CACHE_KEY);
-    if (!raw) return;
-    const cache = JSON.parse(raw);
-    delete cache[key];
-    localStorage.setItem(QR_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // localStorage indisponível
-  }
-}
-
-/**
- * Salva dados de IP na localStorage com timestamp
- * @param {string} key - "ipv4" ou "ipv6"
- * @param {object} data - Dados da resposta
- */
-function setLocalIPCache(key, data) {
-  try {
-    const raw = localStorage.getItem(QR_CACHE_KEY);
-    const cache = raw ? JSON.parse(raw) : {};
-    cache[key] = { data, timestamp: Date.now() };
-    localStorage.setItem(QR_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // localStorage indisponível (modo privado/incognito)
-  }
-}
-
-/**
- * Busca IP (cached ou fresh) — abstrai lógica de cache entre apps
- * @param {string} baseUrl - URL base da API
- * @param {string} route - "/ip" ou "/ip6"
- * @param {string} cacheKey - "ipv4" ou "ipv6"
- * @returns {Promise<object>}
- */
-async function getCachedIP(baseUrl, route, cacheKey) {
-  console.log("[getCachedIP]", baseUrl, route, cacheKey);
-  // Tenta cache local primeiro (funciona offline entre recargas)
-  const localCached = getLocalIPCache(cacheKey);
-  if (localCached) {
-    console.log("[getCachedIP] cache HIT:", cacheKey, localCached);
-    return localCached;
-  }
-
-  // Se não houver cache válido, busca da API
-  console.log("[getCachedIP] cache MISS — buscando da API");
-  const data = await apiRequest(baseUrl, route);
-  console.log("[getCachedIP] dados recebidos:", data);
-  setLocalIPCache(cacheKey, data);
-  return data;
-}
-
 // ============================================================================
 // API
 // ============================================================================
@@ -99,7 +15,6 @@ async function getCachedIP(baseUrl, route, cacheKey) {
  * @returns {Promise<object>}
  */
 async function apiRequest(baseUrl, route, options = {}) {
-  console.log("[apiRequest]", baseUrl + route);
   let response;
   try {
     response = await fetch(`${baseUrl}${route}`, options);
@@ -267,12 +182,14 @@ function updateTimer(timerEl, containerEl, remaining) {
 function startStatusPolling(baseUrl, timerEl, containerEl) {
   let timeoutId = null;
   let hasActiveShutdown = false;
-  let isVisible = true;
+  let isVisible = !document.hidden;
+  let stopped = false;
+  let lastOutcome = null;
   const FAST_POLL = 1000;
   const SLOW_POLL = 5000;
 
   function scheduleNext(delay) {
-    timeoutId = setTimeout(poll, delay);
+    if (!stopped) timeoutId = setTimeout(poll, delay);
   }
 
   function poll() {
@@ -284,6 +201,9 @@ function startStatusPolling(baseUrl, timerEl, containerEl) {
 
     apiRequest(baseUrl, "/status")
       .then(data => {
+        if (stopped) return;
+        if (data.outcome === "failed" && lastOutcome !== "failed") showToast("O desligamento falhou. Consulte o log no computador.", true);
+        lastOutcome = data.outcome;
         updateTimer(timerEl, containerEl, data.remaining);
 
         const isActive = data.remaining != null && data.remaining > 0;
@@ -317,6 +237,7 @@ function startStatusPolling(baseUrl, timerEl, containerEl) {
   scheduleNext(0);
 
   return () => {
+    stopped = true;
     if (timeoutId) clearTimeout(timeoutId);
     document.removeEventListener("visibilitychange", handleVisibilityChange);
   };
@@ -355,45 +276,6 @@ function switchTab(tabName, btnSelector = ".nav-item") {
 // ============================================================================
 // PIN — Primeiro acesso
 // ============================================================================
-
-/**
- * Cria o primeiro PIN (modal de boas-vindas)
- * @param {string} baseUrl
- * @param {HTMLInputElement} pinInput
- * @param {HTMLInputElement} confirmInput
- * @param {HTMLElement} msgEl
- * @param {function} onSuccess - Callback ao criar com sucesso
- */
-function createInitialPin(baseUrl, pinInput, confirmInput, msgEl, onSuccess) {
-  const pin = pinInput?.value;
-  const confirm = confirmInput?.value;
-
-  if (!pin || pin.length < 4) {
-    if (msgEl) msgEl.textContent = "PIN precisa ter ao menos 4 caracteres";
-    return;
-  }
-  if (pin !== confirm) {
-    if (msgEl) msgEl.textContent = "PIN e confirmação não conferem";
-    return;
-  }
-
-  apiRequest(baseUrl, "/config/pin", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ newPin: pin }),
-  })
-    .then(data => {
-      if (data.error) {
-        if (msgEl) msgEl.textContent = data.error;
-        return;
-      }
-      if (msgEl) msgEl.textContent = data.status || "PIN criado com sucesso";
-      if (onSuccess) setTimeout(onSuccess, 900);
-    })
-    .catch(err => {
-      if (msgEl) msgEl.textContent = getErrorMessage(err);
-    });
-}
 
 /**
  * Salva um novo PIN (troca de PIN autenticada)
@@ -469,16 +351,14 @@ function scheduleExactTime(baseUrl, timePickerEl, pin, onResult) {
  * @param {function} [openFn] - Função para abrir URL (Electron ou window.open)
  */
 function loadQRCode(baseUrl, qrImg, linkEl, openFn) {
-  getCachedIP(baseUrl, "/ip", "ipv4")
+  apiRequest(baseUrl, "/ip")
     .then(data => {
-      console.log("[loadQRCode] data:", data);
       const url = data.url;
       if (!url) {
         throw new Error("URL vazia na resposta da API");
       }
       if (qrImg) {
-        console.log("[loadQRCode] setando qrImg.src");
-        qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(url)}`;
+        qrImg.src = data.qr;
       }
       if (linkEl) {
         linkEl.textContent = url;
@@ -512,7 +392,7 @@ function loadQRCode(baseUrl, qrImg, linkEl, openFn) {
  * @param {function} [openFn] - Função para abrir URL (Electron ou window.open)
  */
 function loadQRIpv6(baseUrl, qrImg, linkEl, openFn) {
-  getCachedIP(baseUrl, "/ip6", "ipv6")
+  apiRequest(baseUrl, "/ip6")
     .then(data => {
       const url = data.url;
       if (!url) {
@@ -521,7 +401,7 @@ function loadQRIpv6(baseUrl, qrImg, linkEl, openFn) {
         return;
       }
       if (qrImg) {
-        qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(url)}`;
+        qrImg.src = data.qr;
       }
       if (linkEl) {
         linkEl.textContent = url;
@@ -555,11 +435,9 @@ if (typeof module !== "undefined" && module.exports) {
     updateTimer,
     startStatusPolling,
     showConfigStatus,
-    createInitialPin,
     savePinChange,
     scheduleExactTime,
     loadQRCode,
     loadQRIpv6,
-    getCachedIP,
   };
 }

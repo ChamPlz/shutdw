@@ -23,7 +23,7 @@
 
 ## ✨ Features
 
-- 🖥️ **Desktop App (Windows)** built with Electron  
+- 🖥️ **Desktop App** built with Electron
 - 🌐 **Web Interface** accessible from any browser (PC or mobile)  
 - 📱 Remote control from your phone (same network)  
 - ⏳ Shutdown countdown timer  
@@ -63,9 +63,7 @@ After launching:
 
 ### 2️⃣ Access from Mobile
 
-With the app running, open in your browser:
-
-<http://localhost:3333>
+Open ShutDW on the computer and create a 4–20 digit PIN. On a phone connected to the same trusted network, scan the QR code or open the displayed computer address (for example, `http://192.168.1.10:3333`). Enter the PIN when requesting a power action. The immediate action starts a cancellable 15-second countdown on every platform.
 
 The app also provides:
 
@@ -78,15 +76,16 @@ The app also provides:
 
 ### Requirements
 
-- Node.js 18+
-- npm or yarn
+- Node.js 24 and npm (the same major Node version as CI)
+- Native builds require Python and the platform C++ toolchain. Windows ia32 needs the x86 MSVC tools for Argon2.
 
 ### Installation
 
 ```bash
 git clone https://github.com/ChamPlz/shutdw.git
 cd shutdw
-npm install
+npm ci
+npm run setup:electron
 ```
 
 ### Run in development
@@ -95,6 +94,8 @@ npm install
 npm run dev
 ```
 
+The repository disables install scripts. `setup:electron` installs only the Electron runtime. Run `npm run lint` and `npm test -- --runInBand` before opening a pull request. Run `npm run test:desktop` with port 3333 available to check the desktop, web and overlay together. The test uses a temporary profile and a simulated power executor.
+
 ### Build executable
 
 ```bash
@@ -102,6 +103,8 @@ npm run build
 ```
 
 ---
+
+Windows (x64/ia32), Linux (x64) and macOS (universal) are packaging targets. The release workflow checks the packaged runtime and hashes a test PIN on the host platform. Actual power-off depends on OS permissions and requires separate verification on a disposable machine. Manual workflow runs on a branch build artifacts. A version tag matching the manifest promotes the checked installers and update metadata together.
 
 ## 🧱 Tech Stack
 
@@ -115,9 +118,10 @@ npm run build
 
 ## 🔐 Security
 
-- PIN-protected actions  
-- Local network only (no external exposure)  
-- No dependency on third-party services  
+- The desktop window creates and recovers the PIN. Remote PIN changes require the current PIN. If the JSON is damaged, local recovery saves a copy beside `config.json` before resetting preferences.
+- LAN mode listens on all network interfaces on port 3333. Remote IPv6 actions require the IPv6 preference. The API uses HTTP and carries the PIN in a request header. Use a trusted LAN or an encrypted VPN with firewall rules limiting access to its peers.
+- For desktop-only access, set `SHUTDW_LOCAL_ONLY=1` before starting the process. This binds HTTP to IPv4 loopback. Restart the app after changing the environment.
+- QR codes are generated locally. The IPv6 connectivity check uses ipify, and the packaged updater contacts GitHub Releases.
 
 ---
 

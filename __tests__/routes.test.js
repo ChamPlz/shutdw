@@ -9,28 +9,6 @@
 const request = require("supertest");
 const express = require("express");
 
-jest.mock("electron", () => ({
-  app: {
-    getPath: () => require("path").join(__dirname, ".test-userData"),
-    requestSingleInstanceLock: () => true,
-  },
-}));
-
-jest.mock("../server/config", () => ({
-  loadConfig: jest.fn(),
-  saveConfig: jest.fn(),
-}));
-
-jest.mock("../server/shutdown", () => ({
-  scheduleShutdown: jest.fn(),
-  cancelShutdown: jest.fn(),
-}));
-
-jest.mock("../server/platform", () => ({
-  shutdownWithDelay: jest.fn(() => "shutdown /s /t 15"),
-  cancelSystemShutdown: jest.fn(() => "shutdown /a"),
-}));
-
 jest.mock("../server/network", () => ({
   getOutboundIp: jest.fn().mockResolvedValue("192.168.1.10"),
   getOutboundIpv6: jest.fn().mockResolvedValue("fe80::1"),
@@ -39,7 +17,12 @@ jest.mock("../server/network", () => ({
 }));
 
 const { createRoutes } = require("../server/routes");
-const shutdown = require("../server/shutdown");
+const { createPins } = require("../server/pins");
+const shutdown = { scheduleShutdown: jest.fn(() => true), status: () => ({ remaining: null }) };
+function dependencies(config) {
+  const store = { read: () => config, state: () => "valid", updateConfig: patch => Object.assign(config, patch) };
+  return { store, pins: createPins(store), scheduler: shutdown };
+}
 const auth = require("../server/auth");
 
 describe("routes.js — validação de input (BUG-01)", () => {
@@ -56,7 +39,7 @@ describe("routes.js — validação de input (BUG-01)", () => {
     };
     app = express();
     app.use(express.json());
-    app.use(createRoutes(config));
+    app.use(createRoutes(dependencies(config)));
   });
 
   describe("/shutdown/:minutes", () => {
@@ -210,7 +193,21 @@ describe("routes.js — auth e bypass de localhost (BUG-03/BUG-04)", () => {
     };
     app = express();
     app.use(express.json());
-    app.use(createRoutes(config));
+    app.use(createRoutes(dependencies(config)));
+  });
+
+  test("primeiro PIN exige o desktop", async () => {
+    config.pin = null;
+    await request(app).post("/config/pin").send({ newPin: "9876" }).expect(401);
+    expect(config.pin).toBeNull();
+  });
+
+  test("ação imediata usa o prazo comum de 15 segundos", async () => {
+    const start = Date.now();
+    await request(app).post("/shutdown").set("x-pin", "1234").expect(200);
+    const [timestamp] = shutdown.scheduleShutdown.mock.calls[0];
+    expect(timestamp).toBeGreaterThanOrEqual(start + 15000);
+    expect(timestamp).toBeLessThanOrEqual(Date.now() + 15000);
   });
 
   test("requisição sem PIN é rejeitada com 401", async () => {
@@ -290,7 +287,7 @@ describe("routes.js — disponibilidade de IPv6 externo", () => {
     };
     app = express();
     app.use(express.json());
-    app.use(createRoutes(config));
+    app.use(createRoutes(dependencies(config)));
   });
 
   test("GET /config/ipv6-available devolve status external e enabled", async () => {
@@ -312,6 +309,7 @@ describe("routes.js — disponibilidade de IPv6 externo", () => {
     expect(res.status).toBe(200);
     expect(res.body.url).toBe("http://[2001:db8::1]:3333");
     expect(res.body.external).toBe(true);
+    expect(res.body.qr).toMatch(/^data:image\/png;base64,/);
   });
 
   test("GET /ip6 usa endereço local quando apenas local", async () => {

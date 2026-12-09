@@ -1,100 +1,104 @@
-name: Build/Release Electron App
-
-permissions:
-  contents: write
-
+name: Build and release ShutDW
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    tags: ['v*.*.*']
   workflow_dispatch:
 
-jobs:
-  release:
-    name: Build (${{ matrix.platform }} ${{ matrix.arch }})
-    runs-on: ${{ matrix.os }}
+permissions:
+  contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # ── Windows ──
           - os: windows-latest
-            platform: windows
-            arch: x64
-          - os: windows-latest
-            platform: windows
-            arch: ia32
-
-          # ── Linux ──
+            target: --win --x64 --ia32
+            name: windows
           - os: ubuntu-latest
-            platform: linux
-            arch: x64
-
-          # ── macOS ──
+            target: --linux --x64
+            name: linux
           - os: macos-latest
-            platform: mac
-            arch: universal
-
+            target: --mac --universal
+            name: mac
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-
-      - name: Verify npm security policies
+          cache: npm
+      - name: Verify npm policies
         shell: bash
         run: |
-          set -euo pipefail
-          [ "$(npm config get ignore-scripts)" = "true" ]
-          [ "$(npm config get min-release-age)" = "7" ]
-          [ "$(npm config get allow-git)" = "none" ]
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Verify installation
-        run: |
-          npm list --depth=0
-          echo "Node version: $(node --version)"
-          echo "NPM version: $(npm --version)"
-
-      # ── Build per platform ──
-      - name: Build and Publish (Windows)
-        if: matrix.platform == 'windows'
+          set -eu
+          test "$(npm config get ignore-scripts)" = true
+          test "$(npm config get min-release-age)" = 7
+          test "$(npm config get allow-git)" = none
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test -- --runInBand
+      - run: npx --no-install electron-builder ${{ matrix.target }} --publish never
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --windows --${{ matrix.arch }} --publish always
-
-      - name: Build and Publish (Linux)
-        if: matrix.platform == 'linux'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --linux --${{ matrix.arch }} --publish always
-
-      - name: Build and Publish (macOS)
-        if: matrix.platform == 'mac'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY: '-'
-        run: npx electron-builder --mac --${{ matrix.arch }} --publish always
-
-      # ── Upload artifacts ──
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        if: always()
+      - name: Check packaged runtime
+        if: runner.os != 'Linux'
+        run: node scripts/check-package.js
+      - name: Check packaged runtime on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/check-package.js
+      - name: Verify release files
+        shell: bash
+        run: |
+          cd dist
+          case "${{ matrix.name }}" in
+            windows) files=(*.exe latest.yml *.blockmap) ;;
+            linux) files=(*.AppImage *.deb latest-linux.yml) ;;
+            mac) files=(*.zip *.dmg latest-mac.yml *.blockmap) ;;
+          esac
+          for file in "${files[@]}"; do test -s "$file" || exit 1; done
+      - run: npm audit --audit-level=high
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.platform }}-${{ matrix.arch }}
+          name: release-${{ matrix.name }}
+          if-no-files-found: error
           path: |
             dist/*.exe
-            dist/*.dmg
-            dist/*.zip
             dist/*.AppImage
             dist/*.deb
-            dist/*.yml
+            dist/*.dmg
+            dist/*.zip
+            dist/latest*.yml
             dist/*.blockmap
-          retention-days: 30
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Promote verified artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "v$(node -p "require('./package.json').version")"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --draft --generate-notes
+          fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" release-assets/* --clobber
+          gh release edit "$TAG" --draft=false

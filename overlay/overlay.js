@@ -24,3 +24,6 @@ function formatTime(seconds) {
 
 // Register update callback
 window.overlay?.onUpdate?.(formatTime);
+
+document.getElementById("btnClose").addEventListener("click", () => window.overlay.close());
+document.getElementById("btnCancel").addEventListener("click", () => window.overlay.cancel());

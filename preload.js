@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("api", {
   close: () => ipcRenderer.invoke("close-app"),
 
   /** Redefine o PIN de acesso */
+  createPin: newPin => ipcRenderer.invoke("create-pin", newPin),
   resetPin: (newPin) => ipcRenderer.invoke("reset-pin", newPin),
 
   /** Habilita ou desabilita o início automático com o sistema */

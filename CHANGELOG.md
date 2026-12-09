@@ -2,6 +2,10 @@
 ## Change Log
 ### Próxima Versão
 
+- Cadastro e recuperação do PIN pelo desktop, migração de PIN legado e gravação atômica da configuração.
+- Contagem cancelável de 15 segundos para desligamento imediato nas três plataformas. Falhas de execução ficam disponíveis no status e no log.
+- QR gerado localmente, modo exclusivo de loopback e validação dos pacotes antes de publicar uma release.
+
 ---
 
 # 1.4.0

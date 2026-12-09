@@ -26,7 +26,6 @@ const RATE_LIMIT_AUTH_MAX = 5; // 5 requisições/min para autenticação (/conf
 // QR CODE CACHE
 // ============================================================================
 const QR_CACHE_TTL = 5 * 60 * 1000; // 5 minutos — TTL para cache de IP/QR
-const QR_CACHE_KEY = "shutdw_qr_cache"; // Chave localStorage para cache client-side
 
 // ============================================================================
 // CORS
@@ -37,12 +36,6 @@ const CORS_ALLOWED_ORIGINS = [
   "file://"
 ];
 const CORS_PREFLIGHT_MAX_AGE = 86400; // 24 horas — cache de preflight
-
-// ============================================================================
-// PIN
-// ============================================================================
-const PIN_MIN_LENGTH = 4; // Mínimo de 4 dígitos para PIN
-const PIN_MAX_LENGTH = 20; // Máximo de 20 dígitos para PIN
 
 // ============================================================================
 // LOGGING
@@ -69,15 +62,10 @@ module.exports = {
 
   // QR cache
   QR_CACHE_TTL,
-  QR_CACHE_KEY,
 
   // CORS
   CORS_ALLOWED_ORIGINS,
   CORS_PREFLIGHT_MAX_AGE,
-
-  // PIN
-  PIN_MIN_LENGTH,
-  PIN_MAX_LENGTH,
 
   // Logging
   LOG_DIR,

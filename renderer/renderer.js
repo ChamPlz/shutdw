@@ -3,13 +3,11 @@
  * Usa shared/api.js para funções compartilhadas
  */
 
-const PORT = 3333;
-const PIN_MAX_LENGTH = 20;
 
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-const API_URL = `http://localhost:${PORT}`;
+const API_URL = "";
 
 // ============================================================================
 // DOM ELEMENTS
@@ -79,68 +77,6 @@ function cacheElements() {
   pinInputs.forEach(setupPinValidation);
 }
 
-/**
- * Configura validação e proteção contra ataques em um input de PIN
- * @param {HTMLInputElement} input - Elemento input de PIN
- */
-function setupPinValidation(input) {
-  if (!input) return;
-
-  // Permite apenas dígitos durante a digitação
-  input.addEventListener("input", (e) => {
-    const original = input.value;
-    // Remove qualquer caractere não numérico
-    const numericOnly = original.replace(/\D/g, "");
-    if (original !== numericOnly) {
-      input.value = numericOnly;
-    }
-    // Limita comprimento máximo
-    if (input.value.length > PIN_MAX_LENGTH) {
-      input.value = input.value.slice(0, PIN_MAX_LENGTH);
-    }
-  });
-
-  // Validação no blur - limpa se inválido
-  input.addEventListener("blur", () => {
-    validatePinInput(input);
-  });
-
-  // Validação no ENTER
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      validatePinInput(input);
-    }
-  });
-
-  // Bloqueia colagem (paste) maliciosa
-  input.addEventListener("paste", (e) => {
-    e.preventDefault();
-    const pasted = (e.clipboardData || window.clipboardData).getData("text");
-    // Extrai apenas dígitos
-    const numericOnly = pasted.replace(/\D/g, "");
-    if (numericOnly) {
-      input.value = numericOnly.slice(0, PIN_MAX_LENGTH);
-      // Dispara input para atualizar estado
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  });
-}
-
-/**
- * Valida um input de PIN e fornece feedback visual
- * @param {HTMLInputElement} input - Elemento input de PIN
- */
-function validatePinInput(input) {
-  const value = input.value;
-  if (!value || value.length >= 4) {
-    input.classList.remove("invalid");
-    input.classList.add("valid");
-  } else {
-    input.classList.remove("valid");
-    input.classList.add("invalid");
-  }
-}
-
 // ============================================================================
 // STATUS HELPERS (delegam para shared/api.js)
 // ============================================================================
@@ -163,10 +99,19 @@ function handleSavePin() {
   savePinChange(API_URL, el.currentPin, el.newPin, displayStatus);
 }
 
-function handleCreateFirstPin() {
-  createInitialPin(API_URL, el.firstPin, el.firstPinConfirm, el.pinModalMsg, () => {
-    el.pinModal?.classList.add("hidden");
-  });
+async function handleCreateFirstPin() {
+  if (el.firstPin.value !== el.firstPinConfirm.value || !isValidPin(el.firstPin.value)) {
+    el.pinModalMsg.textContent = "Digite e confirme um PIN de 4 a 20 dígitos.";
+    return;
+  }
+  try {
+    const result = await window.api.createPin(el.firstPin.value);
+    if (result.error) { el.pinModalMsg.textContent = result.error; return; }
+    el.firstPin.value = el.firstPinConfirm.value = "";
+    el.pinModal.classList.add("hidden");
+  } catch {
+    el.pinModalMsg.textContent = "Falha ao salvar. Verifique as permissões do arquivo de configuração.";
+  }
 }
 
 async function resetPinDesktop() {
@@ -181,7 +126,7 @@ async function resetPinDesktop() {
   }
   try {
     const result = await window.api.resetPin(newPin);
-    showToast(result.status || "PIN redefinido com sucesso", !!result.error);
+    showToast(result.error || result.status || "PIN redefinido com sucesso", !!result.error);
     if (!result.error) {
       if (el.currentPin) el.currentPin.value = "";
       if (el.newPin) el.newPin.value = "";
@@ -201,6 +146,7 @@ function checkPinConfigured() {
     pinCheckPromise = apiRequest(API_URL, "/config/pin")
       .then(data => {
         if (!data.configured) {
+          if (data.recovery) el.pinModalMsg.textContent = "Configuração ilegível. Defina um PIN para recuperá-la.";
           el.pinModal?.classList.remove("hidden");
           const closeBtn = document.querySelector(".close-btn");
           if (closeBtn) {
@@ -302,7 +248,6 @@ function toggleIPv6(enabled) {
         if (data.useIPv6) {
           loadIPv6Link();
         } else {
-          clearLocalIPCache("ipv6");
           if (el.qrRemotoBtn) el.qrRemotoBtn.style.display = "none";
           showQRCode("local");
         }
@@ -318,7 +263,7 @@ function toggleIPv6(enabled) {
 }
 
 function loadIPv6Link() {
-  getCachedIP(API_URL, "/ip6", "ipv6")
+  apiRequest(API_URL, "/ip6")
     .then(data => {
       if (!el.qrRemotoBtn) return;
       if (!data.url) {
@@ -328,7 +273,7 @@ function loadIPv6Link() {
       const url = data.url;
       el.qrRemotoBtn.style.display = "inline-block";
       if (el.qrIpv6) {
-        el.qrIpv6.src = `https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(url)}`;
+        el.qrIpv6.src = data.qr;
       }
       if (el.ipv6Link) {
         el.ipv6Link.href = "#";

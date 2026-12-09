@@ -20,11 +20,12 @@ npm run build:linux
 npm run build:mac
 npm run build:all  # Windows x64 e ia32
 
-# Publicar release
-npm run publish
+# Verificações locais
+npm run lint
+npm test -- --runInBand
 ```
 
-**Nota:** O projeto possui script de `test` (`npm test`), mas ainda não possui script de `lint` configurado.
+Em checkouts limpos, execute `npm ci` e `npm run setup:electron` antes de abrir a interface. O workflow de release publica artefatos aprovados para tags que correspondem à versão do manifesto.
 
 ## Arquitetura de Alto Nível
 
@@ -41,17 +42,17 @@ ShutDW é um app Electron que combina:
 - Gerencia janela principal, system tray e auto-updater
 - Define handlers IPC para comunicação com renderer
 - Hardening de segurança: valida URLs externas (apenas `http:`/`https:`)
-- Inicia o servidor Express via `require("./server/webServer")`
+- Monta as dependências e inicia o Express com `createApp` e `startServer`
 
 #### 2. Renderer Desktop (`renderer/`)
 - `index.html`: UI principal do app desktop
 - `renderer.js`: lógica da interface desktop
-- Comunica com backend local via `http://localhost:3333`
+- Comunica com backend local por HTTP na mesma origem de loopback
 - Usa `shared/api.js` para chamadas HTTP
 
 #### 3. Preload Bridge (`preload.js`)
 - Expõe APIs seguras via `contextBridge`:
-  - `close`, `resetPin`, `autoStart`, `checkAutoStart`
+  - `close`, `createPin`, `resetPin`, `autoStart`, `checkAutoStart`
   - `openExternal`, `getVersion`
   - `checkForUpdates`, `installUpdate`, `onUpdateEvent`
 - **Importante:** não expõe Node.js diretamente ao renderer
@@ -59,8 +60,8 @@ ShutDW é um app Electron que combina:
 #### 4. Backend Local (`server/`)
 - `webServer.js`: ponto de entrada Express, serve `web/` e `shared/`
 - `routes.js`: define toda a API REST local
-  - Rotas públicas: `/config/pin`, `/config/ipv6-available`
-  - Rotas autenticadas: `/shutdown`, `/shutdown/:minutes`, `/schedule`, `/cancel`, `/status`, `/ip`, `/ip6`, `/config/pin`, `/config/ipv6`
+  - Leituras públicas (GET): `/config/pin`, `/config/ipv6-available`, `/status`, `/ip`, `/ip6`
+  - Rotas autenticadas: `/shutdown`, `/shutdown/:minutes`, `/schedule`, `/cancel`, `/config/pin`, `/config/ipv6`
   - Middleware de auth por PIN (header `x-pin`)
   - Middleware de bloqueio IPv6 quando desabilitado
 - `auth.js`: hashing/verificação de PIN com Argon2id
@@ -78,17 +79,17 @@ ShutDW é um app Electron que combina:
 #### 6. Código Compartilhado (`shared/`)
 - `api.js`: funções reutilizáveis para ambas as UIs
   - `apiRequest`, `sendAction`, `startStatusPolling`
-  - `createInitialPin`, `savePinChange`, `scheduleExactTime`
+  - `savePinChange`, `scheduleExactTime`
   - `loadQRCode`, `updateTimer`
 - Permite manter lógica consistente entre desktop e web
 
 ### Fluxo de Autenticação
 
-1. Primeiro uso: modal pede criação de PIN (mínimo 4 dígitos)
+1. Primeiro uso: a janela desktop cria o PIN de 4 a 20 dígitos por IPC
 2. PIN é hasheado com Argon2id e salvo em `config.json`
 3. Requisições POST enviam PIN via header `x-pin`
 4. Backend verifica hash antes de executar ações
-5. Localhost tem bypass parcial (exceto `/shutdown`)
+5. O cadastro remoto é recusado inclusive em loopback
 
 ### Fluxo de Shutdown
 
@@ -96,12 +97,12 @@ ShutDW é um app Electron que combina:
 2. `server/shutdown.js` cria overlay de contagem regressiva
 3. Timer atualiza a cada segundo via `sendRemaining`
 4. Ao chegar em zero, executa comando de shutdown da plataforma
-5. Cancelamento limpa timer, fecha overlay e cancela shutdown do sistema
+5. Cancelamento limpa timer, fecha overlay e remove o prazo persistido
 
 ### Acesso Remoto
 
 - **IPv4 (padrão)**: QR code com IP local da rede
-- **IPv6 (opcional)**: toggle em configurações, permite acesso via internet
+- **IPv6 (opcional)**: toggle em configurações, aceita conexões IPv6 nas redes confiáveis autorizadas pelo firewall
 - Middleware em `routes.js` bloqueia IPv6 quando desabilitado
 - Rate limiting diferenciado por tipo de rota (leitura/ação/auth)
 
@@ -109,9 +110,12 @@ ShutDW é um app Electron que combina:
 
 - **Segurança**: sempre validar URLs externas antes de `shell.openExternal`
 - **PIN**: nunca armazenar em texto puro, sempre usar `auth.hashPin`
-- **Config**: usar `loadConfig`/`saveConfig` para persistência, nunca manipular JSON diretamente
+- **Config**: usar `store.read()` e `store.updateConfig(patch)` para persistência, nunca manipular JSON diretamente
 - **IPC**: toda comunicação renderer→main deve passar por `preload.js`
 - **Shared code**: lógica comum entre desktop/web vai em `shared/api.js`
+
+- **Erros e logs**: encaminhar rejeições HTTP ao middleware de erros. Usar o logger com contexto e manter PIN, hash e corpo das requisições fora dos registros.
+- **Validação**: executar `npm run lint` e `npm test -- --runInBand`. Testes de energia devem injetar o executor.
 
 ## Dependências Principais
 

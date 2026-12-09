@@ -45,8 +45,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - run: npm run lint
+
       - name: Run tests
         run: npm test
+
+      - run: npm run setup:electron
+      - run: npm run test:desktop
+        if: runner.os == 'Windows'
+      - run: xvfb-run -a npm run test:desktop
+        if: runner.os == 'Linux'
 
       - name: Audit dependencies
         run: npm audit --audit-level=high

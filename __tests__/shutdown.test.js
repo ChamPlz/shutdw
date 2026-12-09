@@ -1,138 +1,59 @@
-/**
- * Testes para server/shutdown.js
- * Cobre o BUG-01: timer infinito/overlay travado com timestamp inválido (NaN).
- */
+const { createScheduler } = require("../server/shutdown");
+const { powerOff } = require("../server/platform");
 
-jest.mock("../overlay/overlayWindow", () => ({
-  createOverlay: jest.fn(),
-  closeOverlay: jest.fn(),
-  sendRemaining: jest.fn(),
-}));
-
-jest.mock("../server/config", () => ({
-  saveConfig: jest.fn(),
-}));
-
-jest.mock("child_process", () => ({
-  exec: jest.fn(),
-}));
-
-jest.mock("../server/platform", () => ({
-  cancelSystemShutdown: jest.fn(() => "shutdown /a"),
-  shutdownNow: jest.fn(() => "shutdown /s /t 0"),
-}));
-
-const { scheduleShutdown, cancelShutdown, restorePendingShutdown } = require("../server/shutdown");
-const overlay = require("../overlay/overlayWindow");
-const { saveConfig } = require("../server/config");
-const { exec } = require("child_process");
-
-describe("shutdown.js — validação de timestamp", () => {
-  let config;
-
+describe("agendador", () => {
+  let state, store, scheduler, execute, onError;
   beforeEach(() => {
-    jest.clearAllMocks();
     jest.useFakeTimers();
-    config = { scheduledAt: null };
+    state = { scheduledAt: null };
+    store = { read: () => state, updateConfig: patch => Object.assign(state, patch) };
+    execute = jest.fn().mockResolvedValue();
+    onError = jest.fn();
+    const overlay = { createOverlay: jest.fn(), closeOverlay: jest.fn(), sendRemaining: jest.fn() };
+    scheduler = createScheduler({ store, overlay, powerOff: execute, onError });
+  });
+  afterEach(() => { scheduler.stop(); jest.useRealTimers(); });
+
+  test("valida antes de substituir e executa só ao vencer", async () => {
+    scheduler.scheduleShutdown(Date.now() + 1000);
+    scheduler.scheduleShutdown(Date.now() + 2000);
+    expect(scheduler.scheduleShutdown(NaN)).toBe(false);
+    expect(scheduler.scheduleShutdown(Date.now() - 1)).toBe(false);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(execute).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(scheduler.status()).toEqual({ remaining: null, outcome: "accepted" });
   });
 
-  afterEach(() => {
-    cancelShutdown(config);
-    jest.useRealTimers();
+  test("cancelamento remove timer e data persistida", async () => {
+    scheduler.scheduleShutdown(Date.now() + 1000);
+    scheduler.cancelShutdown();
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(execute).not.toHaveBeenCalled();
+    expect(state.scheduledAt).toBeNull();
   });
 
-  test("scheduleShutdown com timestamp NaN NÃO deve criar overlay nem agendar", () => {
-    const result = scheduleShutdown(NaN, config);
-
-    expect(result).toBe(false);
-    expect(overlay.createOverlay).not.toHaveBeenCalled();
-    expect(overlay.sendRemaining).not.toHaveBeenCalled();
-    expect(config.scheduledAt).toBeNull();
-    expect(saveConfig).not.toHaveBeenCalled();
-  });
-
-  test("scheduleShutdown com timestamp no passado NÃO deve criar overlay", () => {
-    const result = scheduleShutdown(Date.now() - 1000, config);
-
-    expect(result).toBe(false);
-    expect(overlay.createOverlay).not.toHaveBeenCalled();
-    expect(config.scheduledAt).toBeNull();
-  });
-
-  test("scheduleShutdown com timestamp futuro DEVE criar overlay e agendar", () => {
-    const future = Date.now() + 60000;
-    const result = scheduleShutdown(future, config);
-
-    expect(result).toBe(true);
-    expect(overlay.createOverlay).toHaveBeenCalled();
-    expect(overlay.sendRemaining).toHaveBeenCalled();
-    expect(config.scheduledAt).toBe(future);
-    expect(saveConfig).toHaveBeenCalled();
-  });
-
-  test("scheduleShutdown com NaN NÃO deve cancelar um agendamento ativo existente (regressão)", () => {
-    const future = Date.now() + 60000;
-    scheduleShutdown(future, config);
-
-    // Agendamento ativo: timer rodando (1 envio inicial + 1 do timer)
-    jest.advanceTimersByTime(1000);
-    expect(overlay.sendRemaining).toHaveBeenCalledTimes(2);
-
-    const result = scheduleShutdown(NaN, config);
-
-    expect(result).toBe(false);
-    // O agendamento original continua ativo:
-    expect(config.scheduledAt).toBe(future);
-    expect(overlay.createOverlay).toHaveBeenCalledTimes(1);
-    // exec de cancelamento do SO foi chamado apenas 1x (pelo agendamento válido, não pelo NaN)
-    expect(exec).toHaveBeenCalledTimes(1);
-    // O timer continua vivo após o NaN:
-    jest.advanceTimersByTime(1000);
-    expect(overlay.sendRemaining).toHaveBeenCalledTimes(3);
+  test("restaura futuro e reporta falha de permissão do executor", async () => {
+    expect(scheduler.restorePendingShutdown()).toBe(false);
+    state.scheduledAt = Date.now() - 1;
+    expect(scheduler.restorePendingShutdown()).toBe(false);
+    expect(state.scheduledAt).toBeNull();
+    state.scheduledAt = Date.now() + 1000;
+    expect(scheduler.restorePendingShutdown()).toBe(true);
+    execute.mockRejectedValue(new Error("sem permissão"));
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(scheduler.status().outcome).toBe("failed");
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });
 
-describe("shutdown.js — restauração no boot (BUG-06)", () => {
-  let config;
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    jest.useFakeTimers();
-    config = { scheduledAt: null };
-  });
-
-  afterEach(() => {
-    cancelShutdown(config);
-    jest.useRealTimers();
-  });
-
-  test("restorePendingShutdown re-agenda quando scheduledAt está no futuro", () => {
-    const future = Date.now() + 60000;
-    config.scheduledAt = future;
-
-    const restored = restorePendingShutdown(config);
-
-    expect(restored).toBe(true);
-    expect(overlay.createOverlay).toHaveBeenCalled();
-    expect(config.scheduledAt).toBe(future);
-  });
-
-  test("restorePendingShutdown limpa scheduledAt expirado e persiste a config", () => {
-    config.scheduledAt = Date.now() - 1000;
-
-    const restored = restorePendingShutdown(config);
-
-    expect(restored).toBe(false);
-    expect(config.scheduledAt).toBeNull();
-    expect(saveConfig).toHaveBeenCalledWith(config);
-    expect(overlay.createOverlay).not.toHaveBeenCalled();
-  });
-
-  test("restorePendingShutdown NÃO persiste nem re-agenda quando scheduledAt é null", () => {
-    const restored = restorePendingShutdown(config);
-
-    expect(restored).toBe(false);
-    expect(saveConfig).not.toHaveBeenCalled();
-    expect(overlay.createOverlay).not.toHaveBeenCalled();
-  });
+test.each([
+  ["win32", "shutdown.exe", ["/s", "/t", "0"]],
+  ["linux", "shutdown", ["-h", "now"]],
+  ["darwin", "osascript", ["-e", 'tell app "System Events" to shut down']],
+])("argumentos de %s", async (platform, command, args) => {
+  const execute = jest.fn();
+  await powerOff(platform, execute);
+  expect(execute).toHaveBeenCalledWith(command, args, expect.objectContaining({ timeout: 5000 }));
 });

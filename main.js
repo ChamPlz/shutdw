@@ -1,8 +1,13 @@
 const { app, BrowserWindow, Tray, Menu, dialog, ipcMain, shell, Notification } = require("electron");
 const { autoUpdater } = require("electron-updater");
-const { hashPin } = require("./server/auth");
-const { loadConfig, saveConfig } = require("./server/config");
-const { scheduleShutdown, cancelShutdown } = require("./server/shutdown");
+const { openConfig } = require("./server/config");
+const { createPins } = require("./server/pins");
+const { createScheduler } = require("./server/shutdown");
+const { powerOff } = require("./server/platform");
+const { createApp } = require("./server/webServer");
+const { startServer, closeServer } = require("./server/listener");
+const { PORT } = require("./shared/constants");
+const overlay = require("./overlay/overlayWindow");
 const { createLogger } = require("./logger");
 const path = require("path");
 
@@ -22,6 +27,8 @@ const trayIcon = process.platform === "win32"
 let win = null;
 let tray = null;
 let allowQuit = false;
+let store, pins, scheduler, server;
+const desktopUrl = `http://127.0.0.1:${PORT}/desktop/index.html`;
 
 // ============================================================================
 // HELPERS
@@ -90,7 +97,11 @@ function createWindow() {
     },
   });
 
-  win.loadFile("renderer/index.html");
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, url) => {
+    if (url !== desktopUrl) event.preventDefault();
+  });
+  win.loadURL(desktopUrl);
 
   win.on("close", (e) => {
     if (!allowQuit) {
@@ -138,16 +149,27 @@ function createTray() {
  * Dispara agendamento de shutdown direto pelo módulo (sem HTTP, sem PIN)
  */
 function triggerShutdown(minutes) {
-  const cfg = loadConfig();
-  scheduleShutdown(Date.now() + minutes * 60000, cfg);
+  try {
+    scheduler.scheduleShutdown(Date.now() + minutes * 60000);
+  } catch (error) {
+    reportPowerError(error);
+  }
 }
 
 /**
  * Cancela o agendamento direto pelo módulo (sem HTTP, sem PIN)
  */
+function reportPowerError(error) {
+  logger.error("Falha na ação de energia", { error: error.message });
+  showNotification("ShutDW", "Falha ao concluir a ação de energia. Consulte o log.");
+}
+
 function triggerCancel() {
-  const cfg = loadConfig();
-  cancelShutdown(cfg);
+  try {
+    scheduler.cancelShutdown();
+  } catch (error) {
+    reportPowerError(error);
+  }
 }
 
 // ============================================================================
@@ -215,42 +237,48 @@ function setupAutoUpdater() {
 // IPC HANDLERS
 // ============================================================================
 function setupIpcHandlers() {
-  ipcMain.handle("reset-pin", async (_event, newPin) => {
-    try {
-      if (typeof newPin !== "string" || newPin.length < 4) {
-        return { error: "PIN inválido: mínimo 4 caracteres" };
+  function handle(channel, handler) {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!win || event.sender !== win.webContents || !event.senderFrame ||
+          event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== desktopUrl) {
+        throw new Error("Janela não autorizada");
       }
-      const hash = await hashPin(newPin);
-      const cfg = loadConfig();
-      cfg.pin = hash;
-      saveConfig(cfg);
-      logger.info("PIN redefinido com sucesso");
-      return { status: "PIN redefinido com sucesso" };
-    } catch (err) {
-      logger.error("Erro ao redefinir PIN", { error: err.message, stack: err.stack });
-      return { error: "Erro ao redefinir PIN" };
-    }
-  });
+      return handler(event, ...args);
+    });
+  }
 
-  ipcMain.handle("close-app", () => {
+  handle("create-pin", async (_event, newPin) => {
+    if (store.read().pin) return { error: "O PIN já foi configurado" };
+    const recovery = store.state() === "unreadable";
+    if (recovery) {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning", buttons: ["Voltar", "Recuperar"], defaultId: 0, cancelId: 0,
+        message: "Recuperar a configuração?",
+        detail: "O arquivo original será preservado. O agendamento e as preferências serão reiniciados.",
+      });
+      if (response !== 1) return { error: "Recuperação cancelada" };
+    }
+    return pins.setPin(newPin, null, recovery);
+  });
+  handle("reset-pin", (_event, newPin) => pins.setPin(newPin, store.read().pin));
+
+  handle("close-app", () => {
     if (!win) return;
     allowQuit = false;
     win.close();
   });
 
-  ipcMain.handle("set-auto-start", (_event, enable) => {
+  handle("set-auto-start", (_event, enable) => {
     if (typeof enable !== "boolean") return;
     app.setLoginItemSettings({ openAtLogin: enable });
-    const cfg = loadConfig();
-    cfg.autoStart = enable;
-    saveConfig(cfg);
+    store.updateConfig({ autoStart: enable });
   });
 
-  ipcMain.handle("check-auto-start", () => {
+  handle("check-auto-start", () => {
     return app.getLoginItemSettings().openAtLogin;
   });
 
-  ipcMain.handle("open-external", async (_event, url) => {
+  handle("open-external", async (_event, url) => {
     try {
       if (typeof url !== "string") {
         return { error: "URL inválida" };
@@ -270,11 +298,11 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle("get-app-version", () => {
+  handle("get-app-version", () => {
     return app.getVersion();
   });
 
-  ipcMain.handle("check-for-updates", async () => {
+  handle("check-for-updates", async () => {
     if (!app.isPackaged) {
       return { status: "dev", message: "Atualizações desabilitadas em desenvolvimento" };
     }
@@ -286,7 +314,7 @@ function setupIpcHandlers() {
     }
   });
 
-  ipcMain.handle("install-update", () => {
+  handle("install-update", () => {
     allowQuit = true;
     setTimeout(() => autoUpdater.quitAndInstall(), 1000);
   });
@@ -308,15 +336,26 @@ if (!gotTheLock) {
 // ============================================================================
 // APP START
 // ============================================================================
-app.whenReady().then(() => {
+if (gotTheLock) app.whenReady().then(async () => {
   logger.info("ShutDW iniciando", { version: app.getVersion(), platform: process.platform });
-  require("./server/webServer");
+  store = openConfig(path.join(app.getPath("userData"), "config"), logger);
+  pins = createPins(store);
+  scheduler = createScheduler({ store, overlay, powerOff, onError: reportPowerError });
+  const localOnly = process.env.SHUTDW_LOCAL_ONLY === "1";
+  server = await startServer(createApp({ store, scheduler, pins, logger, localOnly }), localOnly);
+  logger.info("Servidor HTTP iniciado", server.address());
+  overlay.bindCancel(triggerCancel);
+  scheduler.restorePendingShutdown();
   Menu.setApplicationMenu(null);
+  setupIpcHandlers();
   createWindow();
   createTray();
-  setupIpcHandlers();
   setupAutoUpdater();
   logger.info("ShutDW iniciado com sucesso");
+}).catch(error => {
+  logger.error("Erro ao iniciar", { error: error.message });
+  dialog.showErrorBox("ShutDW", "Falha ao iniciar o aplicativo. " + error.message);
+  app.exit(1);
 });
 
 app.on("window-all-closed", () => {
@@ -325,9 +364,20 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("before-quit", () => {
-  logger.info("ShutDW encerrando");
+let draining = false;
+app.on("before-quit", event => {
+  allowQuit = true;
+  if (!server) return;
+  event.preventDefault();
+  if (draining) return;
+  draining = true;
+  closeServer(server).then(() => {
+    scheduler.stop();
+    server = null;
+    app.quit();
+  });
 });
+for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => app.quit());
 
 // ============================================================================
 // GLOBAL ERROR HANDLERS

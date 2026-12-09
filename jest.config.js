@@ -3,8 +3,7 @@ module.exports = {
   coverageDirectory: 'coverage',
   collectCoverageFrom: [
     'server/**/*.js',
-    '!server/webServer.js',
-    '!server/routes.js',
+    'shared/pinPolicy.js',
   ],
   testMatch: [
     '**/__tests__/**/*.test.js',

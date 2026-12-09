@@ -1,102 +1,66 @@
-const fs = require("fs");
-const path = require("path");
-const { app } = require("electron");
+const fs = require("node:fs");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 
-/**
- * Caminho para o diretório de configuração
- */
-const configDir = path.join(app.getPath("userData"), "config");
-const configPath = path.join(configDir, "config.json");
+const defaults = { pin: null, scheduledAt: null, autoStart: false, useIPv6: false };
 
-/**
- * Configuração padrão
- */
-const defaultConfig = {
-  pin: null,
-  scheduledAt: null,
-  autoStart: false,
-  useIPv6: false,
-};
-
-/**
- * Cache em memória da configuração
- */
-let configCache = null;
-
-/**
- * Garante que o diretório de configuração exista
- */
-function ensureConfigDir() {
-  if (!fs.existsSync(configDir)) {
-    fs.mkdirSync(configDir, { recursive: true });
+function validate(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Formato de configuração inválido");
   }
+  const config = { ...defaults };
+  for (const key of Object.keys(defaults)) {
+    if (Object.hasOwn(input, key)) config[key] = input[key];
+  }
+  if ((config.pin !== null && (typeof config.pin !== "string" || !config.pin.length)) ||
+      (config.scheduledAt !== null && !Number.isFinite(config.scheduledAt)) ||
+      typeof config.autoStart !== "boolean" || typeof config.useIPv6 !== "boolean") {
+    throw new Error("Campos de configuração inválidos");
+  }
+  return Object.freeze(config);
 }
 
-/**
- * Valida e normaliza a configuração
- * @param {object} config - Configuração para validar
- * @returns {object} Configuração validada
- */
-function validateConfig(config) {
+function openConfig(directory, logger) {
+  const filename = path.join(directory, "config.json");
+  let state = "new";
+  let current = Object.freeze({ ...defaults });
+  try {
+    current = validate(JSON.parse(fs.readFileSync(filename, "utf8")));
+    state = "valid";
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      state = "unreadable";
+      logger.error("Configuração requer recuperação local", { error: error.message });
+    }
+  }
+
+  function persist(candidate) {
+    fs.mkdirSync(directory, { recursive: true });
+    const temporary = path.join(directory, `config-${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(candidate, null, 2), { flag: "wx", mode: 0o600, flush: true });
+      fs.renameSync(temporary, filename);
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    current = candidate;
+    state = "valid";
+  }
+
   return {
-    pin: config.pin ?? null,
-    scheduledAt: config.scheduledAt ?? null,
-    autoStart: Boolean(config.autoStart),
-    useIPv6: Boolean(config.useIPv6),
+    read: () => current,
+    state: () => state,
+    updateConfig(patch) {
+      if (state === "unreadable") throw new Error("Recupere a configuração pelo desktop");
+      persist(validate({ ...current, ...patch }));
+    },
+    recover(pin) {
+      if (state !== "unreadable") throw new Error("Recuperação indisponível");
+      const candidate = validate({ ...defaults, pin });
+      fs.copyFileSync(filename, path.join(directory, `config-danificado-${randomUUID()}.json`), fs.constants.COPYFILE_EXCL);
+      persist(candidate);
+    },
   };
 }
 
-/**
- * Carrega a configuração do arquivo (com cache em memória)
- * @returns {object} Configuração carregada
- */
-function loadConfig() {
-  if (configCache) return configCache;
-
-  ensureConfigDir();
-
-  if (!fs.existsSync(configPath)) {
-    configCache = validateConfig(defaultConfig);
-    saveConfig(configCache);
-    return configCache;
-  }
-
-  try {
-    const content = fs.readFileSync(configPath, "utf-8");
-    const parsed = JSON.parse(content);
-    configCache = validateConfig(parsed);
-    return configCache;
-  } catch (err) {
-    console.error("Erro ao ler config.json:", err);
-    configCache = { ...defaultConfig };
-    return configCache;
-  }
-}
-
-/**
- * Salva a configuração no arquivo
- * @param {object} config - Configuração para salvar
- */
-function saveConfig(config) {
-  ensureConfigDir();
-  const validatedConfig = validateConfig(config);
-  fs.writeFileSync(
-    configPath,
-    JSON.stringify(validatedConfig, null, 2),
-    "utf-8"
-  );
-  // Muta o cache existente in place para preservar a mesma referência para
-  // todos os callers (webServer, routes, tray) — evita objetos defasados.
-  if (configCache) {
-    Object.assign(configCache, validatedConfig);
-  } else {
-    configCache = validatedConfig;
-  }
-}
-
-module.exports = {
-  loadConfig,
-  saveConfig,
-  defaultConfig,
-  configPath,
-};
+module.exports = { openConfig };

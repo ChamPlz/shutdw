@@ -1,8 +1,8 @@
 {
   "name": "shutdw",
   "version": "1.4.0",
-  "description": "App Electron para desligar/reiniciar o Windows com acesso web",
-  "main": "main.js",
+  "description": "Controle de desligamento local e remoto com Electron",
+  "main": "bootstrap.js",
   "author": {
     "name": "ChamPlz",
     "email": "carlos_junior41@hotmail.com"
@@ -22,21 +22,25 @@
     "build:win": "electron-builder build --win --publish never",
     "build:linux": "electron-builder build --linux --publish never",
     "build:mac": "electron-builder build --mac --publish never",
-    "build:all": "electron-builder build --win --x64 --ia32",
-    "publish": "electron-builder build --win --publish always"
+    "build:all": "electron-builder build --win --x64 --ia32 --publish never",
+    "lint": "eslint main.js bootstrap.js preload.js logger.js server shared renderer web overlay scripts __tests__",
+    "setup:electron": "node node_modules/electron/install.js",
+    "test:desktop": "node scripts/check-ui.js"
   },
   "dependencies": {
     "argon2": "0.44.0",
     "electron-log": "5.4.3",
     "electron-updater": "6.8.9",
-    "express": "4.22.2",
+    "express": "4.22.3",
     "express-rate-limit": "8.5.1",
+    "qrcode": "1.5.4",
     "winston": "3.19.0",
     "winston-daily-rotate-file": "5.0.0"
   },
   "devDependencies": {
-    "electron": "43.4.0",
+    "electron": "43.8.13",
     "electron-builder": "26.15.3",
+    "eslint": "10.16.0",
     "jest": "30.4.2",
     "supertest": "7.2.2"
   },
@@ -49,13 +53,18 @@
       "buildResources": "build"
     },
     "files": [
-      "**/*",
-      "!data",
-      "!**/*.md",
-      "!.gitignore",
-      "!.git",
-      "!screenshots/**",
-      "!dist/**"
+      "bootstrap.js",
+      "main.js",
+      "preload.js",
+      "logger.js",
+      "icon.ico",
+      "build/icon.ico",
+      "build/icon.png",
+      "server/**/*.js",
+      "renderer/**",
+      "overlay/**",
+      "web/**",
+      "shared/**/*.js"
     ],
     "win": {
       "icon": "build/icon.ico",
@@ -118,6 +127,7 @@
         "private": false,
         "releaseType": "release"
       }
-    ]
+    ],
+    "artifactName": "${productName}-${version}-${arch}.${ext}"
   }
 }

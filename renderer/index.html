@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <!-- CSP: Restringe recursos externos e previne XSS -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://localhost:3333; img-src 'self' data: blob: https://api.qrserver.com;">
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:;">
 </head>
 
 <body>
@@ -364,6 +364,7 @@
   <!-- Timer flutuante (contagem regressiva) -->
   <div id="timerToast" class="shutdw-timer-toast hidden"></div>
 
+  <script src="/shared/pinPolicy.js"></script>
   <script src="../shared/api.js"></script>
   <script src="renderer.js"></script>
 </body>
